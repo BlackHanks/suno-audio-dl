@@ -6,7 +6,7 @@
   const songTitle = document.getElementById('songTitle');
   const songMeta = document.getElementById('songMeta');
   const downloadBtn = document.getElementById('downloadBtn');
-  const lyricsToggle = document.getElementById('lyricsToggle');
+  const sidecarToggle = document.getElementById('sidecarToggle');
   const statusText = document.getElementById('statusText');
   const moreSection = document.getElementById('moreSection');
   const songInput = document.getElementById('songInput');
@@ -29,10 +29,6 @@
     statusText.hidden = false;
     statusText.dataset.kind = kind;
     statusText.textContent = text;
-  }
-
-  function syncPrimaryButtonText() {
-    downloadBtn.textContent = lyricsToggle.checked ? '下载音频和歌词' : '下载音频';
   }
 
   function formatDuration(seconds) {
@@ -139,7 +135,18 @@
     return Boolean(res && res.ok);
   }
 
-  async function runStandaloneDownload(clipId, includeLyrics) {
+  function formatSavedMessage(filename, embedded, lyricsSaved) {
+    const tags = [];
+    if (embedded && embedded.cover) tags.push('封面');
+    if (embedded && embedded.lyrics) tags.push('内嵌歌词');
+    if (lyricsSaved) tags.push('外挂歌词');
+    if (tags.length > 0) {
+      return `已保存 ${filename}（含${tags.join('、')}）`;
+    }
+    return `已保存 ${filename}`;
+  }
+
+  async function runStandaloneDownload(clipId, exportSidecarLyrics) {
     const result = await core.downloadTier1Direct(clipId, null, (step) => {
       setStatus('warn', step);
     });
@@ -151,45 +158,37 @@
       hasLyrics: Boolean(result.meta.lyrics)
     });
 
-    const blob = new Blob([result.bytes], { type: result.mime });
+    setStatus('warn', '正在封入封面与歌词...');
+    const packaged = await core.packageAlbumAudio(
+      result.bytes,
+      result.ext,
+      clipId,
+      result.meta,
+      null,
+      { exportSidecarLyrics }
+    );
+
+    const blob = new Blob([packaged.bytes], { type: result.mime });
     const dataUrl = await blobToDataUrl(blob);
     const dl = await chrome.runtime.sendMessage({
       type: 'DOWNLOAD_DATA_URL',
       dataUrl,
-      filename: result.filename
+      filename: packaged.filename
     });
     if (!dl || !dl.ok) {
       throw new Error(dl && dl.error ? dl.error : '下载保存失败');
     }
 
-    let lyricsSaved = false;
-    let hadLyrics = false;
-    if (includeLyrics) {
-      const lyr = await core.fetchSongLyrics(clipId, result.meta, null);
-      if (lyr) {
-        hadLyrics = true;
-        lyricsSaved = await saveLyricsIfPresent({
-          filename: `${result.baseName}.${lyr.ext}`,
-          text: lyr.text,
-          ext: lyr.ext
-        });
-      }
-    }
+    const lyricsSaved = await saveLyricsIfPresent(packaged.lyricsFile);
+    setStatus('ok', formatSavedMessage(packaged.filename, packaged.embedded, lyricsSaved));
 
-    if (lyricsSaved) {
-      setStatus('ok', `已保存 ${result.filename} 与同名字幕歌词`);
-    } else if (includeLyrics && !hadLyrics) {
-      setStatus('ok', `已保存 ${result.filename}（纯音乐，无歌词）`);
-    } else {
-      setStatus('ok', `已保存 ${result.filename}`);
-    }
     if (activeTab && typeof activeTab.id === 'number') {
       await chrome.runtime.sendMessage({ type: 'FLASH_BADGE', text: 'OK', tabId: activeTab.id });
     }
   }
 
   async function executeDownload(targetClipId) {
-    const includeLyrics = lyricsToggle.checked;
+    const exportSidecarLyrics = sidecarToggle.checked;
     const clipId = core.extractClipId(targetClipId) || detectedClipId;
 
     if (!clipId && !(isSunoTab && hasBridge)) {
@@ -200,30 +199,24 @@
 
     downloadBtn.disabled = true;
     manualDownloadBtn.disabled = true;
-    setStatus('warn', includeLyrics ? '正在准备音频和歌词...' : '正在准备音频...');
+    setStatus('warn', '正在下载并封装专辑文件...');
 
     try {
       if (isSunoTab && hasBridge) {
         const res = await sendToActiveTab({
           type: 'AUTO_DOWNLOAD',
           clipId,
-          options: { includeLyrics }
+          options: { exportSidecarLyrics }
         });
         if (res && res.ok) {
           const lyricsSaved = await saveLyricsIfPresent(res.lyricsFile);
-          if (lyricsSaved) {
-            setStatus('ok', `已保存 ${res.filename} + ${res.lyricsFile.ext.toUpperCase()} 歌词`);
-          } else if (includeLyrics && !res.lyricsFile) {
-            setStatus('ok', `已保存 ${res.filename}（纯音乐，无歌词）`);
-          } else {
-            setStatus('ok', `已保存 ${res.filename}`);
-          }
+          setStatus('ok', formatSavedMessage(res.filename, res.embedded, lyricsSaved));
           await chrome.runtime.sendMessage({ type: 'FLASH_BADGE', text: 'OK', tabId: activeTab.id });
         } else if (res && res.needPlaybackForTier3) {
           moreSection.open = true;
           setStatus('warn', res.error);
         } else if (clipId) {
-          await runStandaloneDownload(clipId, includeLyrics);
+          await runStandaloneDownload(clipId, exportSidecarLyrics);
         } else {
           setStatus('err', res && res.error ? res.error : '下载失败');
         }
@@ -231,7 +224,7 @@
         const st = await sendToActiveTab({ type: 'GET_PAGE_STATE' });
         if (st && st.ok && st.state) renderCaptures(st.state.captures);
       } else {
-        await runStandaloneDownload(clipId, includeLyrics);
+        await runStandaloneDownload(clipId, exportSidecarLyrics);
       }
     } catch (err) {
       setStatus('err', err && err.message ? err.message : String(err));
@@ -242,16 +235,16 @@
   }
 
   async function handleSaveCapture(captureId) {
-    const includeLyrics = lyricsToggle.checked;
-    setStatus('warn', '正在保存缓存音频...');
+    const exportSidecarLyrics = sidecarToggle.checked;
+    setStatus('warn', '正在封装缓存音频...');
     const res = await sendToActiveTab({
       type: 'SAVE_CAPTURE',
       captureId,
-      options: { includeLyrics }
+      options: { exportSidecarLyrics }
     });
     if (res && res.ok) {
       const lyricsSaved = await saveLyricsIfPresent(res.lyricsFile);
-      setStatus('ok', lyricsSaved ? `已保存 ${res.filename} + 歌词` : `已保存 ${res.filename}`);
+      setStatus('ok', formatSavedMessage(res.filename, res.embedded, lyricsSaved));
     } else {
       setStatus('err', res && res.error ? res.error : '保存失败');
     }
@@ -272,15 +265,13 @@
     });
 
     try {
-      const prefs = await chrome.storage.local.get({ includeLyrics: true });
-      lyricsToggle.checked = prefs.includeLyrics !== false;
+      const prefs = await chrome.storage.local.get({ exportSidecarLyrics: false });
+      sidecarToggle.checked = prefs.exportSidecarLyrics === true;
     } catch {}
-    syncPrimaryButtonText();
 
-    lyricsToggle.addEventListener('change', async () => {
-      syncPrimaryButtonText();
+    sidecarToggle.addEventListener('change', async () => {
       try {
-        await chrome.storage.local.set({ includeLyrics: lyricsToggle.checked });
+        await chrome.storage.local.set({ exportSidecarLyrics: sidecarToggle.checked });
       } catch {}
     });
 
@@ -312,7 +303,6 @@
       }
     }
 
-    // Fallback when bridge isn't injected yet (old tab) or non-Suno tab
     if (!hasBridge) {
       captureArea.hidden = true;
     }

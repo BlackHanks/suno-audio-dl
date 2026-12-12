@@ -126,24 +126,6 @@
     }, 15000);
   }
 
-  async function resolveLyricsFile(clipId, baseName, meta) {
-    if (!clipId) return null;
-    try {
-      const resolvedMeta = meta || (await core.fetchClipMetadata(clipId, cachedAuthHeader));
-      const lyr = await core.fetchSongLyrics(clipId, resolvedMeta, cachedAuthHeader);
-      if (!lyr) return null;
-      const safeBase = baseName || core.sanitizeFilename(resolvedMeta.title, clipId);
-      return {
-        filename: `${safeBase}.${lyr.ext}`,
-        text: lyr.text,
-        ext: lyr.ext,
-        synced: lyr.synced
-      };
-    } catch {
-      return null;
-    }
-  }
-
   // =========================================================================
   // Passive Fetch + History Observers
   // =========================================================================
@@ -419,7 +401,7 @@
   // Auto-Fallback Pipeline (Tier 1 -> Tier 2 -> Tier 3)
   // =========================================================================
   async function runAutoDownload(requestedClipId, options = {}) {
-    const includeLyrics = options.includeLyrics !== false;
+    const exportSidecarLyrics = options.exportSidecarLyrics === true;
     const clipId = core.extractClipId(requestedClipId) || core.extractClipId(location.href) || lastActiveClipId;
     if (!clipId) {
       return { ok: false, error: '未检测到歌曲，请打开歌曲页或粘贴链接' };
@@ -429,15 +411,23 @@
     try {
       const res = await core.downloadTier1Direct(clipId, cachedAuthHeader);
       lastKnownTitle = res.title || lastKnownTitle;
-      triggerBrowserSave(res.bytes, res.mime, res.filename);
-      const lyricsFile = includeLyrics ? await resolveLyricsFile(clipId, res.baseName, res.meta) : null;
+      const packaged = await core.packageAlbumAudio(
+        res.bytes,
+        res.ext,
+        clipId,
+        res.meta,
+        cachedAuthHeader,
+        { exportSidecarLyrics }
+      );
+      triggerBrowserSave(packaged.bytes, res.mime, packaged.filename);
       return {
         ok: true,
         tier: res.tier,
-        filename: res.filename,
-        size: res.bytes.byteLength,
+        filename: packaged.filename,
+        size: packaged.bytes.byteLength,
         title: res.title,
-        lyricsFile
+        embedded: packaged.embedded,
+        lyricsFile: packaged.lyricsFile
       };
     } catch (err) {
       tier1Err = err;
@@ -446,15 +436,23 @@
     let tier2Err = null;
     try {
       const res2 = await downloadTier2SwPassthrough(clipId);
-      triggerBrowserSave(res2.bytes, res2.mime, res2.filename);
-      const lyricsFile = includeLyrics ? await resolveLyricsFile(clipId, res2.baseName, res2.meta) : null;
+      const packaged = await core.packageAlbumAudio(
+        res2.bytes,
+        res2.ext,
+        clipId,
+        res2.meta,
+        cachedAuthHeader,
+        { exportSidecarLyrics }
+      );
+      triggerBrowserSave(packaged.bytes, res2.mime, packaged.filename);
       return {
         ok: true,
         tier: res2.tier,
-        filename: res2.filename,
-        size: res2.bytes.byteLength,
+        filename: packaged.filename,
+        size: packaged.bytes.byteLength,
         title: res2.title,
-        lyricsFile,
+        embedded: packaged.embedded,
+        lyricsFile: packaged.lyricsFile,
         fallbackFrom: tier1Err ? tier1Err.message : null
       };
     } catch (err) {
@@ -477,20 +475,33 @@
           fetchedMeta = await core.fetchClipMetadata(targetCid, cachedAuthHeader);
         } catch {}
       }
-      const baseName = core.sanitizeFilename(
-        (fetchedMeta && fetchedMeta.title) || matched.title || getDomTitle() || lastKnownTitle,
-        targetCid
+      if (!fetchedMeta) {
+        fetchedMeta = {
+          id: targetCid,
+          title: matched.title || getDomTitle() || lastKnownTitle || targetCid,
+          displayName: '',
+          lyrics: '',
+          tags: '',
+          year: ''
+        };
+      }
+      const packaged = await core.packageAlbumAudio(
+        bytes,
+        ext,
+        targetCid,
+        fetchedMeta,
+        cachedAuthHeader,
+        { exportSidecarLyrics }
       );
-      const filename = `${baseName}.${ext}`;
-      triggerBrowserSave(bytes, mime, filename);
-      const lyricsFile = includeLyrics ? await resolveLyricsFile(targetCid, baseName, fetchedMeta) : null;
+      triggerBrowserSave(packaged.bytes, mime, packaged.filename);
       return {
         ok: true,
         tier: `tier3-${matched.sink}`,
-        filename,
-        size: bytes.byteLength,
-        title: baseName,
-        lyricsFile,
+        filename: packaged.filename,
+        size: packaged.bytes.byteLength,
+        title: fetchedMeta.title,
+        embedded: packaged.embedded,
+        lyricsFile: packaged.lyricsFile,
         fallbackFrom: tier2Err ? tier2Err.message : null
       };
     }
@@ -503,7 +514,7 @@
   }
 
   async function saveCaptureById(captureId, options = {}) {
-    const includeLyrics = options.includeLyrics !== false;
+    const exportSidecarLyrics = options.exportSidecarLyrics === true;
     const item = captures.find((c) => c.id === captureId);
     if (!item) {
       return { ok: false, error: '捕获条目已过期或不存在' };
@@ -519,14 +530,33 @@
         fetchedMeta = await core.fetchClipMetadata(targetCid, cachedAuthHeader);
       } catch {}
     }
-    const baseName = core.sanitizeFilename(
-      (fetchedMeta && fetchedMeta.title) || item.title || getDomTitle(),
-      targetCid || item.id
+    if (!fetchedMeta) {
+      fetchedMeta = {
+        id: targetCid || item.id,
+        title: item.title || getDomTitle() || targetCid || item.id,
+        displayName: '',
+        lyrics: '',
+        tags: '',
+        year: ''
+      };
+    }
+    const packaged = await core.packageAlbumAudio(
+      bytes,
+      ext,
+      targetCid || item.id,
+      fetchedMeta,
+      cachedAuthHeader,
+      { exportSidecarLyrics }
     );
-    const filename = `${baseName}.${ext}`;
-    triggerBrowserSave(bytes, mime, filename);
-    const lyricsFile = includeLyrics ? await resolveLyricsFile(targetCid, baseName, fetchedMeta) : null;
-    return { ok: true, tier: `tier3-${item.sink}`, filename, size: bytes.byteLength, lyricsFile };
+    triggerBrowserSave(packaged.bytes, mime, packaged.filename);
+    return {
+      ok: true,
+      tier: `tier3-${item.sink}`,
+      filename: packaged.filename,
+      size: packaged.bytes.byteLength,
+      embedded: packaged.embedded,
+      lyricsFile: packaged.lyricsFile
+    };
   }
 
   async function getClipPreview(requestedClipId) {

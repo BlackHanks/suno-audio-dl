@@ -13,7 +13,7 @@
         <span class="brand-mark"></span>
         <h1>Suno 下载助手</h1>
       </div>
-      <span class="ver">v1.2</span>
+      <span class="ver">v1.3</span>
     </header>
 
     <section class="card">
@@ -26,24 +26,26 @@
       </div>
 
       <button id="downloadBtn" class="btn-primary" type="button">
-        下载音频和歌词
+        下载完整专辑
       </button>
 
-      <label class="toggle-row" for="lyricsToggle">
-        <input id="lyricsToggle" type="checkbox" checked>
-        <span>同时下载歌词（同文件名 .lrc / .txt）</span>
-      </label>
+      <p class="album-caption">单文件内嵌封面、歌手与歌词（.m4a）</p>
 
       <div id="statusText" class="status-box" hidden></div>
     </section>
 
     <details id="moreSection" class="more-card">
-      <summary class="more-summary">更多选项（粘贴链接 / 备用捕获）</summary>
+      <summary class="more-summary">更多选项（粘贴链接 / 独立歌词 / 备用捕获）</summary>
       <div class="more-body">
         <div class="paste-row">
           <input id="songInput" type="text" placeholder="粘贴 suno.com/song/... 链接" spellcheck="false">
           <button id="manualDownloadBtn" class="btn-secondary" type="button">下载</button>
         </div>
+
+        <label class="toggle-row" for="sidecarToggle">
+          <input id="sidecarToggle" type="checkbox">
+          <span>额外导出独立歌词文件（.lrc / .txt）</span>
+        </label>
 
         <div id="captureArea" class="capture-area">
           <div class="row-between">
@@ -58,6 +60,7 @@
     </details>
   </main>
 
+  <script src="../lib/mp4-tagger.js"></script>
   <script src="../lib/mango-core.js"></script>
   <script src="popup.js"></script>
 </body>

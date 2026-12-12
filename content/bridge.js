@@ -9,7 +9,7 @@
 
   const pending = new Map();
   let reqCounter = 0;
-  let cachedIncludeLyrics = true;
+  let cachedExportSidecar = false;
   let rafScheduled = false;
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -62,7 +62,6 @@
       return svg;
     }
 
-    // Default: download icon (arrow down into tray)
     const p1 = document.createElementNS(SVG_NS, 'path');
     p1.setAttribute('d', 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4');
     const p2 = document.createElementNS(SVG_NS, 'polyline');
@@ -84,43 +83,64 @@
     style.id = STYLE_ID;
     style.textContent = `
       .suno-dl-action-btn {
+        position: relative;
+        width: 40px;
         height: 40px;
-        padding: 0 16px;
+        padding: 0;
         border-radius: 9999px;
+        border: none;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 7px;
         flex-shrink: 0;
         background: rgba(255, 255, 255, 0.10);
-        color: rgba(255, 255, 255, 0.92);
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        font-family: inherit;
-        font-size: 14px;
-        font-weight: 500;
-        line-height: 1;
+        color: rgba(255, 255, 255, 0.90);
         cursor: pointer;
-        transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-        white-space: nowrap;
+        transition: background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
       }
       .suno-dl-action-btn:hover:not(:disabled) {
         background: rgba(255, 255, 255, 0.18);
         color: #ffffff;
       }
       .suno-dl-action-btn:active:not(:disabled) {
-        background: rgba(255, 255, 255, 0.24);
+        transform: scale(0.95);
       }
       .suno-dl-action-btn[data-state="busy"] {
         opacity: 0.72;
         cursor: wait;
       }
       .suno-dl-action-btn[data-state="done"] {
-        border-color: rgba(74, 222, 128, 0.35);
         color: #4ade80;
       }
       .suno-dl-action-btn[data-state="warn"] {
-        border-color: rgba(251, 191, 36, 0.4);
         color: #fbbf24;
+      }
+      .suno-dl-action-btn[data-tip]::after {
+        content: attr(data-tip);
+        position: absolute;
+        left: 50%;
+        bottom: calc(100% + 8px);
+        transform: translateX(-50%) translateY(3px);
+        background: #18181f;
+        color: #f4f4f6;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 7px;
+        padding: 4px 9px;
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1.3;
+        white-space: nowrap;
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.14s ease, transform 0.14s ease;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+        z-index: 20;
+      }
+      .suno-dl-action-btn[data-tip]:hover::after,
+      .suno-dl-action-btn[data-state="done"][data-tip]::after,
+      .suno-dl-action-btn[data-state="warn"][data-tip]::after {
+        opacity: 1;
+        transform: translateX(-50%) translateY(0);
       }
 
       .suno-dl-playbar-btn {
@@ -169,42 +189,46 @@
     btn.dataset.state = state;
     btn.disabled = state === 'busy';
 
-    const defaultTip = cachedIncludeLyrics
-      ? (variant === 'action' ? '下载音频和歌词' : '下载当前播放歌曲（含歌词）')
-      : (variant === 'action' ? '下载音频' : '下载当前播放歌曲');
+    const iconSize = 18;
+    const defaultTip = variant === 'action' ? '下载完整专辑' : '下载当前播放歌曲（含封面与歌词）';
 
-    if (variant === 'action') {
-      btn.replaceChildren();
-      if (state === 'busy') {
-        btn.appendChild(createSvgIcon('spinner', 16));
-        btn.appendChild(document.createTextNode('下载中'));
-      } else if (state === 'done') {
-        btn.appendChild(createSvgIcon('check', 16));
-        btn.appendChild(document.createTextNode('已保存'));
-      } else if (state === 'warn') {
-        btn.appendChild(createSvgIcon('warn', 16));
-        btn.appendChild(document.createTextNode(customTip === 'needPlay' ? '先点播放' : '下载失败'));
+    btn.replaceChildren();
+    if (state === 'busy') {
+      btn.appendChild(createSvgIcon('spinner', iconSize));
+      if (variant === 'action') {
+        btn.dataset.tip = '正在打包...';
       } else {
-        btn.appendChild(createSvgIcon('download', 16));
-        btn.appendChild(document.createTextNode('下载'));
+        btn.title = '正在打包...';
       }
-      btn.title = customTip && customTip !== 'needPlay' ? customTip : defaultTip;
       return;
     }
 
-    // Playbar icon-only button
-    btn.replaceChildren();
-    if (state === 'busy') {
-      btn.appendChild(createSvgIcon('spinner', 18));
-      btn.title = '正在下载...';
-    } else if (state === 'done') {
-      btn.appendChild(createSvgIcon('check', 18));
-      btn.title = customTip || '已保存';
-    } else if (state === 'warn') {
-      btn.appendChild(createSvgIcon('warn', 18));
-      btn.title = customTip || '下载失败';
+    if (state === 'done') {
+      btn.appendChild(createSvgIcon('check', iconSize));
+      const tip = customTip || '已保存（含封面与歌词）';
+      if (variant === 'action') {
+        btn.dataset.tip = tip;
+      } else {
+        btn.title = tip;
+      }
+      return;
+    }
+
+    if (state === 'warn') {
+      btn.appendChild(createSvgIcon('warn', iconSize));
+      const tip = customTip || '下载失败';
+      if (variant === 'action') {
+        btn.dataset.tip = tip;
+      } else {
+        btn.title = tip;
+      }
+      return;
+    }
+
+    btn.appendChild(createSvgIcon('download', iconSize));
+    if (variant === 'action') {
+      btn.dataset.tip = defaultTip;
     } else {
-      btn.appendChild(createSvgIcon('download', 18));
       btn.title = defaultTip;
     }
   }
@@ -228,15 +252,8 @@
 
   if (chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName === 'local' && changes.includeLyrics) {
-        cachedIncludeLyrics = changes.includeLyrics.newValue !== false;
-        const buttons = document.querySelectorAll(`[data-suno-dl-btn]`);
-        for (const btn of buttons) {
-          if (btn.dataset.state === 'idle') {
-            const variant = btn.dataset.sunoDlBtn === PLAYBAR_BTN_ATTR ? 'playbar' : 'action';
-            renderButtonState(btn, variant, 'idle');
-          }
-        }
+      if (areaName === 'local' && changes.exportSidecarLyrics) {
+        cachedExportSidecar = changes.exportSidecarLyrics.newValue === true;
       }
     });
   }
@@ -244,8 +261,8 @@
   async function syncPrefs() {
     try {
       if (chrome.storage && chrome.storage.local) {
-        const res = await chrome.storage.local.get({ includeLyrics: true });
-        cachedIncludeLyrics = res.includeLyrics !== false;
+        const res = await chrome.storage.local.get({ exportSidecarLyrics: false });
+        cachedExportSidecar = res.exportSidecarLyrics === true;
       }
     } catch {}
   }
@@ -330,30 +347,53 @@
     return null;
   }
 
+  function matchSiblingButtonStyle(targetBtn, referenceBtn) {
+    try {
+      const cs = getComputedStyle(referenceBtn);
+      const w = parseFloat(cs.width);
+      const h = parseFloat(cs.height);
+      if (Number.isFinite(w) && w >= 32 && w <= 48) {
+        targetBtn.style.width = `${Math.round(w)}px`;
+      }
+      if (Number.isFinite(h) && h >= 32 && h <= 48) {
+        targetBtn.style.height = `${Math.round(h)}px`;
+      }
+      if (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {
+        targetBtn.style.backgroundColor = cs.backgroundColor;
+      }
+      if (cs.borderRadius) {
+        targetBtn.style.borderRadius = cs.borderRadius;
+      }
+    } catch {}
+  }
+
   async function triggerDownloadForButton(btn, variant, clipId) {
     if (!btn || btn.dataset.state === 'busy') return;
 
     await syncPrefs();
-    const includeLyrics = cachedIncludeLyrics;
+    const exportSidecarLyrics = cachedExportSidecar;
 
     renderButtonState(btn, variant, 'busy');
 
-    const res = await callPage('AUTO_DOWNLOAD', { clipId, options: { includeLyrics } }, 60000);
+    const res = await callPage('AUTO_DOWNLOAD', { clipId, options: { exportSidecarLyrics } }, 60000);
 
     if (res && res.ok) {
-      let lyricsSaved = false;
       if (res.lyricsFile) {
         try {
-          const lyrRes = await chrome.runtime.sendMessage({
+          await chrome.runtime.sendMessage({
             type: 'DOWNLOAD_TEXT_FILE',
             filename: res.lyricsFile.filename,
             text: res.lyricsFile.text
           });
-          lyricsSaved = Boolean(lyrRes && lyrRes.ok);
         } catch {}
       }
 
-      const tip = lyricsSaved ? '已保存音频和歌词' : '已保存音频';
+      const emb = res.embedded || {};
+      let tip = '已保存';
+      if (emb.cover && emb.lyrics) tip = '已保存（含封面与歌词）';
+      else if (emb.cover) tip = '已保存（含封面）';
+      else if (emb.lyrics) tip = '已保存（含歌词）';
+
       renderButtonState(btn, variant, 'done', tip);
       try {
         await chrome.runtime.sendMessage({ type: 'FLASH_BADGE', text: 'OK' });
@@ -368,7 +408,7 @@
     }
 
     if (res && res.needPlaybackForTier3) {
-      renderButtonState(btn, variant, 'warn', variant === 'action' ? 'needPlay' : '请先播放一次再点击下载');
+      renderButtonState(btn, variant, 'warn', '请先播放一次');
       setTimeout(() => {
         if (document.contains(btn)) {
           renderButtonState(btn, variant, 'idle');
@@ -377,7 +417,7 @@
       return;
     }
 
-    const errTip = res && res.error ? res.error.slice(0, 48) : '下载失败';
+    const errTip = res && res.error ? res.error.slice(0, 40) : '下载失败';
     renderButtonState(btn, variant, 'warn', errTip);
     setTimeout(() => {
       if (document.contains(btn)) {
@@ -415,7 +455,8 @@
     btn.type = 'button';
     btn.className = 'suno-dl-action-btn';
     btn.dataset.sunoDlBtn = ACTION_BTN_ATTR;
-    btn.setAttribute('aria-label', '下载音频');
+    btn.setAttribute('aria-label', '下载完整专辑');
+    matchSiblingButtonStyle(btn, shareBtn);
     renderButtonState(btn, 'action', 'idle');
 
     btn.addEventListener('click', (event) => {
@@ -425,7 +466,7 @@
       triggerDownloadForButton(btn, 'action', clipId);
     });
 
-    moreDirectChild.insertAdjacentElement('afterend', btn);
+    moreDirectChild.insertAdjacentElement('beforebegin', btn);
   }
 
   function syncPlaybarButton() {
