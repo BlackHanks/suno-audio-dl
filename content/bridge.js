@@ -8,9 +8,11 @@
 
   let hostEl = null;
   let btnEl = null;
+  let mainEl = null;
   let subEl = null;
   let busy = false;
   let lastUrl = location.href;
+  let cachedIncludeLyrics = true;
 
   window.addEventListener('message', (event) => {
     if (event.source !== window) return;
@@ -29,13 +31,33 @@
     }
   });
 
+  if (chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName === 'local' && changes.includeLyrics) {
+        cachedIncludeLyrics = changes.includeLyrics.newValue !== false;
+        if (!busy && subEl) {
+          subEl.textContent = cachedIncludeLyrics ? '含歌词 · 一键保存' : '仅音频 · 一键保存';
+        }
+      }
+    });
+  }
+
+  async function syncPrefs() {
+    try {
+      if (chrome.storage && chrome.storage.local) {
+        const res = await chrome.storage.local.get({ includeLyrics: true });
+        cachedIncludeLyrics = res.includeLyrics !== false;
+      }
+    } catch {}
+  }
+
   function callPage(action, payload = {}, timeoutMs = 45000) {
     return new Promise((resolve) => {
       const requestId = `req-${++reqCounter}-${Date.now()}`;
       const timer = setTimeout(() => {
         if (pending.has(requestId)) {
           pending.delete(requestId);
-          resolve({ ok: false, error: '页面脚本响应超时，请刷新页面后重试' });
+          resolve({ ok: false, error: '页面响应超时，请重试' });
         }
       }, timeoutMs);
 
@@ -68,11 +90,14 @@
           case 'GET_PAGE_STATE':
             sendResponse(await callPage('GET_STATE', {}, 4000));
             break;
+          case 'GET_CLIP_PREVIEW':
+            sendResponse(await callPage('GET_CLIP_PREVIEW', { clipId: message.clipId }, 6000));
+            break;
           case 'AUTO_DOWNLOAD':
-            sendResponse(await callPage('AUTO_DOWNLOAD', { clipId: message.clipId }, 60000));
+            sendResponse(await callPage('AUTO_DOWNLOAD', { clipId: message.clipId, options: message.options || {} }, 60000));
             break;
           case 'SAVE_CAPTURE':
-            sendResponse(await callPage('SAVE_CAPTURE', { captureId: message.captureId }, 20000));
+            sendResponse(await callPage('SAVE_CAPTURE', { captureId: message.captureId, options: message.options || {} }, 20000));
             break;
           case 'CLEAR_CAPTURES':
             sendResponse(await callPage('CLEAR_CAPTURES', {}, 4000));
@@ -153,13 +178,15 @@
     btnEl = document.createElement('button');
     btnEl.type = 'button';
     btnEl.className = 'pill';
-    btnEl.innerHTML = `<span class="dot"></span><span class="label-wrap"><span class="main">下载原声</span><span class="sub">Mango 自动解密</span></span>`;
+    btnEl.innerHTML = `<span class="dot"></span><span class="label-wrap"><span class="main">下载音频</span><span class="sub">含歌词 · 一键保存</span></span>`;
+    mainEl = btnEl.querySelector('.main');
     subEl = btnEl.querySelector('.sub');
     btnEl.addEventListener('click', handleFloatingClick);
 
     shadow.appendChild(style);
     shadow.appendChild(btnEl);
     (document.body || document.documentElement).appendChild(hostEl);
+    subEl.textContent = cachedIncludeLyrics ? '含歌词 · 一键保存' : '仅音频 · 一键保存';
   }
 
   async function handleFloatingClick() {
@@ -168,26 +195,44 @@
     const clipId = match ? match[0].toLowerCase() : null;
     if (!clipId) return;
 
+    await syncPrefs();
+    const includeLyrics = cachedIncludeLyrics;
+
     busy = true;
     btnEl.dataset.busy = 'true';
-    const mainSpan = btnEl.querySelector('.main');
-    mainSpan.textContent = '解密下载中...';
-    subEl.textContent = 'Tier 1/2/3 自动探测';
+    mainEl.textContent = '正在下载...';
+    subEl.textContent = includeLyrics ? '准备音频与歌词' : '准备音频文件';
 
-    const res = await callPage('AUTO_DOWNLOAD', { clipId }, 60000);
+    const res = await callPage('AUTO_DOWNLOAD', { clipId, options: { includeLyrics } }, 60000);
     busy = false;
     btnEl.dataset.busy = 'false';
 
     if (res && res.ok) {
-      mainSpan.textContent = '已保存原声';
-      subEl.textContent = `${res.tier} · ${(res.size / (1024 * 1024)).toFixed(2)} MB`;
-      chrome.runtime.sendMessage({ type: 'FLASH_BADGE', text: 'OK' });
+      let lyricsSaved = false;
+      if (res.lyricsFile) {
+        const lyrRes = await chrome.runtime.sendMessage({
+          type: 'DOWNLOAD_TEXT_FILE',
+          filename: res.lyricsFile.filename,
+          text: res.lyricsFile.text
+        });
+        lyricsSaved = Boolean(lyrRes && lyrRes.ok);
+      }
+
+      mainEl.textContent = '已保存';
+      if (lyricsSaved) {
+        subEl.textContent = `音频 + ${res.lyricsFile.ext.toUpperCase()} 歌词`;
+      } else if (includeLyrics && !res.lyricsFile) {
+        subEl.textContent = '已保存音频（无歌词）';
+      } else {
+        subEl.textContent = `${(res.size / (1024 * 1024)).toFixed(2)} MB`;
+      }
+      await chrome.runtime.sendMessage({ type: 'FLASH_BADGE', text: 'OK' });
     } else if (res && res.needPlaybackForTier3) {
-      mainSpan.textContent = '请点播放后再点我';
-      subEl.textContent = 'Tier 3 将自动捕获明文流';
+      mainEl.textContent = '请先点播放';
+      subEl.textContent = '播放后再次点击即可保存';
     } else {
-      mainSpan.textContent = '下载失败';
-      subEl.textContent = (res && res.error ? res.error : '未知错误').slice(0, 32);
+      mainEl.textContent = '下载失败';
+      subEl.textContent = (res && res.error ? res.error : '未知错误').slice(0, 28);
     }
   }
 
@@ -207,12 +252,17 @@
       if (location.href !== lastUrl) {
         lastUrl = location.href;
         if (btnEl && !busy) {
-          btnEl.querySelector('.main').textContent = '下载原声';
-          subEl.textContent = 'Mango 自动解密';
+          mainEl.textContent = '下载音频';
+          subEl.textContent = cachedIncludeLyrics ? '含歌词 · 一键保存' : '仅音频 · 一键保存';
         }
       }
     });
   }
 
-  scheduleUiSync();
+  async function boot() {
+    await syncPrefs();
+    scheduleUiSync();
+  }
+
+  boot();
 })();

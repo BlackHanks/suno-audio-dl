@@ -18,6 +18,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
 
+      if (message.type === 'DOWNLOAD_TEXT_FILE') {
+        const dataUrl = `data:text/plain;charset=utf-8,${encodeURIComponent(String(message.text || ''))}`;
+        const downloadId = await chrome.downloads.download({
+          url: dataUrl,
+          filename: message.filename,
+          saveAs: false
+        });
+        sendResponse({ ok: true, downloadId });
+        return;
+      }
+
       if (message.type === 'FLASH_BADGE') {
         const tabId = sender && sender.tab ? sender.tab.id : message.tabId;
         const opts = typeof tabId === 'number' ? { text: message.text || 'OK', tabId } : { text: message.text || 'OK' };

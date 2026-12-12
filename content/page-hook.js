@@ -69,6 +69,16 @@
       }));
   }
 
+  function getDomTitle() {
+    try {
+      const og = document.querySelector('meta[property="og:title"]');
+      if (og && og.content && og.content !== 'Suno') return og.content;
+      const cleanTitle = (document.title || '').replace(/\s*\|\s*Suno\s*$/i, '').trim();
+      if (cleanTitle && cleanTitle !== 'Suno') return cleanTitle;
+    } catch {}
+    return '';
+  }
+
   function getCurrentState() {
     const urlClipId = core.extractClipId(location.href);
     const clipId = urlClipId || lastActiveClipId || null;
@@ -82,16 +92,6 @@
       hasSwController: Boolean(navigator.serviceWorker && navigator.serviceWorker.controller),
       captures: summarizeCaptures()
     };
-  }
-
-  function getDomTitle() {
-    try {
-      const og = document.querySelector('meta[property="og:title"]');
-      if (og && og.content && og.content !== 'Suno') return og.content;
-      const cleanTitle = (document.title || '').replace(/\s*\|\s*Suno\s*$/i, '').trim();
-      if (cleanTitle && cleanTitle !== 'Suno') return cleanTitle;
-    } catch {}
-    return '';
   }
 
   function notifyPageState() {
@@ -124,6 +124,24 @@
         URL.revokeObjectURL(url);
       } catch {}
     }, 15000);
+  }
+
+  async function resolveLyricsFile(clipId, baseName, meta) {
+    if (!clipId) return null;
+    try {
+      const resolvedMeta = meta || (await core.fetchClipMetadata(clipId, cachedAuthHeader));
+      const lyr = await core.fetchSongLyrics(clipId, resolvedMeta, cachedAuthHeader);
+      if (!lyr) return null;
+      const safeBase = baseName || core.sanitizeFilename(resolvedMeta.title, clipId);
+      return {
+        filename: `${safeBase}.${lyr.ext}`,
+        text: lyr.text,
+        ext: lyr.ext,
+        synced: lyr.synced
+      };
+    } catch {
+      return null;
+    }
   }
 
   // =========================================================================
@@ -220,7 +238,6 @@
     } catch {}
   }
 
-  // MSE SourceBuffer capture
   if (typeof MediaSource !== 'undefined' && MediaSource.prototype && MediaSource.prototype.addSourceBuffer) {
     const nativeAddSourceBuffer = MediaSource.prototype.addSourceBuffer;
     const sbMeta = new WeakMap();
@@ -287,7 +304,6 @@
     return merged;
   }
 
-  // HTMLMediaElement.play capture for non-blob URLs (e.g., SW-intercepted same-origin audio URLs)
   if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype && HTMLMediaElement.prototype.play) {
     const nativePlay = HTMLMediaElement.prototype.play;
     const seenMediaUrls = new Set();
@@ -323,7 +339,6 @@
     } catch {}
   }
 
-  // WebAudio decodeAudioData capture (clone BEFORE native call detaches buffer)
   if (typeof BaseAudioContext !== 'undefined' && BaseAudioContext.prototype && BaseAudioContext.prototype.decodeAudioData) {
     const nativeDecodeAudioData = BaseAudioContext.prototype.decodeAudioData;
     BaseAudioContext.prototype.decodeAudioData = function patchedDecodeAudioData(audioData) {
@@ -385,9 +400,11 @@
             bytes,
             ext: probe.ext,
             mime: probe.mime,
+            baseName,
             filename: `${baseName}.${probe.ext}`,
             tier: 'tier2-sw-passthrough',
-            title: meta.title || clipId
+            title: meta.title || clipId,
+            meta
           };
         }
       } catch (err) {
@@ -401,10 +418,11 @@
   // =========================================================================
   // Auto-Fallback Pipeline (Tier 1 -> Tier 2 -> Tier 3)
   // =========================================================================
-  async function runAutoDownload(requestedClipId) {
+  async function runAutoDownload(requestedClipId, options = {}) {
+    const includeLyrics = options.includeLyrics !== false;
     const clipId = core.extractClipId(requestedClipId) || core.extractClipId(location.href) || lastActiveClipId;
     if (!clipId) {
-      return { ok: false, error: '未检测到歌曲 ID，请打开具体歌曲页或在弹窗粘贴链接' };
+      return { ok: false, error: '未检测到歌曲，请打开歌曲页或粘贴链接' };
     }
 
     let tier1Err = null;
@@ -412,12 +430,14 @@
       const res = await core.downloadTier1Direct(clipId, cachedAuthHeader);
       lastKnownTitle = res.title || lastKnownTitle;
       triggerBrowserSave(res.bytes, res.mime, res.filename);
+      const lyricsFile = includeLyrics ? await resolveLyricsFile(clipId, res.baseName, res.meta) : null;
       return {
         ok: true,
         tier: res.tier,
         filename: res.filename,
         size: res.bytes.byteLength,
-        title: res.title
+        title: res.title,
+        lyricsFile
       };
     } catch (err) {
       tier1Err = err;
@@ -427,19 +447,20 @@
     try {
       const res2 = await downloadTier2SwPassthrough(clipId);
       triggerBrowserSave(res2.bytes, res2.mime, res2.filename);
+      const lyricsFile = includeLyrics ? await resolveLyricsFile(clipId, res2.baseName, res2.meta) : null;
       return {
         ok: true,
         tier: res2.tier,
         filename: res2.filename,
         size: res2.bytes.byteLength,
         title: res2.title,
+        lyricsFile,
         fallbackFrom: tier1Err ? tier1Err.message : null
       };
     } catch (err) {
       tier2Err = err;
     }
 
-    // Tier 3: check captured plaintext buffers
     const matched =
       captures.slice().reverse().find((c) => c.clipId === clipId && c.size >= MIN_AUDIO_BYTES) ||
       captures.slice().reverse().find((c) => c.size >= MIN_AUDIO_BYTES);
@@ -449,15 +470,27 @@
       const probe = core.detectAudioContainer(bytes);
       const ext = probe.ext || matched.ext || 'm4a';
       const mime = probe.mime || matched.mime || 'audio/mp4';
-      const baseName = core.sanitizeFilename(matched.title || getDomTitle() || lastKnownTitle, clipId);
+      const targetCid = matched.clipId || clipId;
+      let fetchedMeta = null;
+      if (targetCid) {
+        try {
+          fetchedMeta = await core.fetchClipMetadata(targetCid, cachedAuthHeader);
+        } catch {}
+      }
+      const baseName = core.sanitizeFilename(
+        (fetchedMeta && fetchedMeta.title) || matched.title || getDomTitle() || lastKnownTitle,
+        targetCid
+      );
       const filename = `${baseName}.${ext}`;
       triggerBrowserSave(bytes, mime, filename);
+      const lyricsFile = includeLyrics ? await resolveLyricsFile(targetCid, baseName, fetchedMeta) : null;
       return {
         ok: true,
         tier: `tier3-${matched.sink}`,
         filename,
         size: bytes.byteLength,
         title: baseName,
+        lyricsFile,
         fallbackFrom: tier2Err ? tier2Err.message : null
       };
     }
@@ -465,11 +498,12 @@
     return {
       ok: false,
       needPlaybackForTier3: true,
-      error: `Tier1(${tier1Err ? tier1Err.message : 'fail'}) / Tier2(${tier2Err ? tier2Err.message : 'fail'}) 未命中，请点击网页播放按钮一次让 Tier 3 捕获明文流`
+      error: '当前歌曲需要播放后才能捕获，请先点击网页播放一次再重试'
     };
   }
 
-  async function saveCaptureById(captureId) {
+  async function saveCaptureById(captureId, options = {}) {
+    const includeLyrics = options.includeLyrics !== false;
     const item = captures.find((c) => c.id === captureId);
     if (!item) {
       return { ok: false, error: '捕获条目已过期或不存在' };
@@ -478,10 +512,39 @@
     const probe = core.detectAudioContainer(bytes);
     const ext = probe.ext || item.ext || 'm4a';
     const mime = probe.mime || item.mime || 'audio/mp4';
-    const baseName = core.sanitizeFilename(item.title || getDomTitle(), item.clipId || item.id);
+    const targetCid = item.clipId || core.extractClipId(location.href) || lastActiveClipId;
+    let fetchedMeta = null;
+    if (targetCid) {
+      try {
+        fetchedMeta = await core.fetchClipMetadata(targetCid, cachedAuthHeader);
+      } catch {}
+    }
+    const baseName = core.sanitizeFilename(
+      (fetchedMeta && fetchedMeta.title) || item.title || getDomTitle(),
+      targetCid || item.id
+    );
     const filename = `${baseName}.${ext}`;
     triggerBrowserSave(bytes, mime, filename);
-    return { ok: true, tier: `tier3-${item.sink}`, filename, size: bytes.byteLength };
+    const lyricsFile = includeLyrics ? await resolveLyricsFile(targetCid, baseName, fetchedMeta) : null;
+    return { ok: true, tier: `tier3-${item.sink}`, filename, size: bytes.byteLength, lyricsFile };
+  }
+
+  async function getClipPreview(requestedClipId) {
+    const clipId = core.extractClipId(requestedClipId) || core.extractClipId(location.href) || lastActiveClipId;
+    if (!clipId) return { ok: false, error: 'No clip ID' };
+    const meta = await core.fetchClipMetadata(clipId, cachedAuthHeader);
+    lastKnownTitle = meta.title || lastKnownTitle;
+    return {
+      ok: true,
+      preview: {
+        id: meta.id,
+        title: meta.title || getDomTitle() || clipId,
+        displayName: meta.displayName || '',
+        imageUrl: meta.imageUrl || '',
+        duration: meta.duration,
+        hasLyrics: Boolean(meta.lyrics)
+      }
+    };
   }
 
   // =========================================================================
@@ -509,11 +572,14 @@
         case 'GET_STATE':
           reply({ ok: true, state: getCurrentState() });
           break;
+        case 'GET_CLIP_PREVIEW':
+          reply(await getClipPreview(msg.clipId));
+          break;
         case 'AUTO_DOWNLOAD':
-          reply(await runAutoDownload(msg.clipId));
+          reply(await runAutoDownload(msg.clipId, msg.options));
           break;
         case 'SAVE_CAPTURE':
-          reply(await saveCaptureById(msg.captureId));
+          reply(await saveCaptureById(msg.captureId, msg.options));
           break;
         case 'CLEAR_CAPTURES':
           captures.length = 0;
@@ -528,9 +594,9 @@
     }
   });
 
-  // Expose hook inspect handle for testing/debugging
   globalThis.__SUNO_DL_PAGE__ = {
     getCurrentState,
+    getClipPreview,
     runAutoDownload,
     saveCaptureById,
     captures
