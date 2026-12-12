@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Suno Audio DL</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark"></span>
+        <div>
+          <h1>Suno Audio DL</h1>
+          <p class="subtitle">3-Tier Adaptive Decryptor</p>
+        </div>
+      </div>
+      <span id="modeChip" class="chip">检测中</span>
+    </header>
+
+    <section class="card">
+      <div class="row-between">
+        <span class="label">当前目标</span>
+        <span id="authChip" class="mini-chip">匿名模式</span>
+      </div>
+      <div id="songTitle" class="song-title">未在 Suno 歌曲页</div>
+      <div class="input-group">
+        <input id="songInput" type="text" placeholder="粘贴 suno.com/song/... 链接或 UUID" spellcheck="false">
+      </div>
+      <button id="downloadBtn" class="btn-primary" type="button">
+        一键下载原声（自动三级回退）
+      </button>
+      <div id="statusBox" class="status-box" data-kind="idle">
+        Tier 1 直解 Mango v1 -> Tier 2 SW 透传 -> Tier 3 明文流捕获
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row-between">
+        <span class="label">Tier 3 通用明文捕获池（抗未知算法）</span>
+        <button id="clearCapturesBtn" class="btn-ghost" type="button">清空</button>
+      </div>
+      <p class="hint">遇到未见过的加密版本时，只需点击网页播放，浏览器解出的明文音频会自动出现在下方。</p>
+      <ul id="captureList" class="capture-list">
+        <li class="empty">暂无已捕获音频流</li>
+      </ul>
+    </section>
+
+    <footer class="foot">
+      <span>v1.0.0</span>
+      <span>Tier 1 · Tier 2 SW · Tier 3 Sink</span>
+    </footer>
+  </main>
+
+  <script src="../lib/mango-core.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
